@@ -58,7 +58,7 @@ h2{font-size:22px;margin:0 0 12px}
 .bar b{display:block;height:100%;background:linear-gradient(90deg,light-dark(#d9cbf5,#a996d6),var(--acc));border-radius:9px}
 .intent{display:grid;gap:6px;margin-bottom:18px}
 .intent span{font-size:13px;color:var(--mut)}
-input[type=text],input[type=date],input[type=number],select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:16px;min-height:44px;width:100%}
+input[type=text],input[type=email],input[type=password],input[type=date],input[type=number],select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:16px;min-height:44px;width:100%}
 textarea{min-height:120px;resize:vertical}
 .intent input{font:500 19px Fraunces,Georgia,serif;background:var(--card);padding:12px 16px}
 form.add{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
@@ -188,8 +188,20 @@ form.radd input{min-height:40px;padding:6px 10px}form.radd .btn{min-height:40px;
   </div>
 </div>
 <div class="toast" id="toast" hidden role="status"><span id="toastT"></span><button id="undo" type="button">Desfazer</button></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script>
 {
+/* Configuração do Firebase (projeto painel-anada). Não é senha: quem protege os dados são as regras do Firestore. */
+const FB_CFG={
+  apiKey:"AIzaSyB5nbSrU5qcSaO4ovzMpO038dstGRfByaY",
+  authDomain:"painel-anada.firebaseapp.com",
+  projectId:"painel-anada",
+  storageBucket:"painel-anada.firebasestorage.app",
+  messagingSenderId:"1062725998430",
+  appId:"1:1062725998430:web:ed9cbb65f99736eadd61cf"
+};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad=n=>String(n).padStart(2,'0');
@@ -225,15 +237,51 @@ function norm(s){const b=seed();if(!s||typeof s!=='object')return b;
  s.habits=A(s.habits);s.habits.forEach(h=>h.d=h.d&&typeof h.d==='object'?h.d:{});s.books=A(s.books);s.cont=A(s.cont);s.care=s.care||{};s.care.items=A(s.care.items);s.care.done=s.care.done&&typeof s.care.done==='object'?s.care.done:{};return s}
 let S;try{S=JSON.parse(localStorage.getItem(LS))}catch(e){S=null}S=S?norm(S):seed();
 
-/* ---------- salvar neste aparelho ---------- */
-let syncTxt='Salvo neste aparelho';
-const setSync=t=>{syncTxt=t;$('#syncA').textContent=t;$('#syncB').textContent=t==='Salvo neste aparelho'?'':'não salvou'};
-function save(){S.at=Date.now();try{localStorage.setItem(LS,JSON.stringify(S));setSync('Salvo neste aparelho')}catch(e){setSync('Não consegui salvar — faça um backup')}}
-function connect(){setSync('Salvo neste aparelho');
+/* ---------- salvar: aparelho + conta (Firebase) ---------- */
+let syncTxt='Salvo neste aparelho',fbAuth=null,fbUser=null,docRef=null,unsub=null,writing=false,dirty=false,wt=null;
+const SKIP='painel-ananda-semconta';
+const setSync=t=>{syncTxt=t;$('#syncA').textContent=t;$('#syncB').textContent=t.startsWith('Sincronizado')?'sincronizado':t.startsWith('Sem internet')?'offline':fbUser?'':'sem conta'};
+function save(){S.at=Date.now();try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}
+ if(docRef){clearTimeout(wt);wt=setTimeout(push,800)}else setSync(fbUser?syncTxt:'Salvo neste aparelho')}
+async function push(){if(!docRef)return;if(writing){dirty=true;return}writing=true;dirty=false;
+ if(!navigator.onLine)setSync('Sem internet — salvo aqui, sincroniza quando voltar');
+ try{await docRef.set({state:JSON.parse(JSON.stringify(S)),at:S.at});setSync('Sincronizado com sua conta')}
+ catch(e){setSync(e&&e.code==='permission-denied'?'Erro de permissão ao sincronizar':'Sem internet — salvo aqui, sincroniza quando voltar')}
+ writing=false;if(dirty)push()}
+function connect(){
  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{})}catch(e){}
  if('serviceWorker' in navigator){let reloaded=false;const had=!!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!reloaded&&!editing()){reloaded=true;location.reload()}});
-  navigator.serviceWorker.register('sw.js').then(r=>{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')r.update().catch(()=>{})})}).catch(()=>{})}}
+  navigator.serviceWorker.register('sw.js').then(r=>{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')r.update().catch(()=>{})})}).catch(()=>{})}
+ if(!window.firebase){setSync('Salvo neste aparelho (sem conexão com a conta agora)');return}
+ try{firebase.initializeApp(FB_CFG)}catch(e){}
+ fbAuth=firebase.auth();try{fbAuth.languageCode='pt'}catch(e){}
+ const db=firebase.firestore();
+ fbAuth.onAuthStateChanged(u=>{fbUser=u;if(unsub){unsub();unsub=null}docRef=null;
+  if(!u){setSync('Salvo neste aparelho');let sk=false;try{sk=localStorage.getItem(SKIP)==='1'}catch(e){}if(!sk&&cur!=='ajustes')go('entrar');else render();return}
+  if(S.owner&&S.owner!==u.uid){S=seed();S.at=0}
+  S.owner=u.uid;try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}
+  setSync('Conectando à sua conta…');
+  const ref=db.collection('paineis').doc(u.uid);let first=true;
+  unsub=ref.onSnapshot(snap=>{docRef=ref;const d=snap.exists?snap.data():null,st=d&&d.state;
+   if(st&&(st.at||0)>(S.at||0)){S=norm(JSON.parse(JSON.stringify(st)));S.owner=u.uid;try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}if(!editing())render()}
+   else if(first&&(!st||(S.at||0)>(st.at||0))){if(!S.at)S.at=Date.now();push()}
+   first=false;if(!writing&&!dirty)setSync('Sincronizado com sua conta')},
+  e=>setSync(e&&e.code==='permission-denied'?'Erro de permissão ao sincronizar':'Sem conexão com a conta agora'));
+  if(cur==='entrar')go('inicio');else render()})}
+const AUTH_ERR={'auth/invalid-credential':'E-mail ou senha incorretos.','auth/wrong-password':'E-mail ou senha incorretos.','auth/user-not-found':'Não existe conta com esse e-mail. Toque em "Criar conta".','auth/invalid-login-credentials':'E-mail ou senha incorretos.',
+ 'auth/email-already-in-use':'Já existe uma conta com esse e-mail. Toque em "Entrar".','auth/weak-password':'A senha precisa ter pelo menos 6 caracteres.','auth/invalid-email':'Esse e-mail não parece válido.',
+ 'auth/missing-password':'Digite a senha.','auth/network-request-failed':'Sem internet. Tente de novo quando conectar.','auth/too-many-requests':'Muitas tentativas seguidas. Espere alguns minutos.','auth/unauthorized-domain':'Este site ainda não foi autorizado no Firebase.'};
+const amsg=(t,ok)=>{const m=$('#am');if(m){m.textContent=t;m.style.color=ok?'var(--ink)':'var(--accTxt)'}};
+async function authDo(kind){if(!fbAuth){amsg('Sem conexão com o serviço de login agora. Verifique a internet.');return}
+ const e=($('#ae').value||'').trim(),p=$('#ap').value||'';if(!e){amsg('Digite seu e-mail.');return}
+ const bs=document.querySelectorAll('.authf button');bs.forEach(b=>b.disabled=true);amsg(kind==='reset'?'Enviando…':'Entrando…',true);
+ try{if(kind==='in')await fbAuth.signInWithEmailAndPassword(e,p);
+  else if(kind==='up'){if(p.length<6)throw{code:'auth/weak-password'};await fbAuth.createUserWithEmailAndPassword(e,p)}
+  else{await fbAuth.sendPasswordResetEmail(e);amsg('Pronto! Enviamos um link para '+e+'. Confira também o spam.',true)}
+  try{localStorage.removeItem(SKIP)}catch(x){}}
+ catch(x){amsg(AUTH_ERR[x&&x.code]||'Não deu certo ('+((x&&x.code)||'erro')+'). Tente de novo.')}
+ bs.forEach(b=>b.disabled=false)}
 const editing=()=>{const a=document.activeElement;return a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&a.value}
 
 /* ---------- utilidades de UI ---------- */
@@ -364,7 +412,17 @@ V.autocuidado=()=>{const t=today(),d=S.care.done[t]||{},w=week(),n=careToday(),t
  <div style="margin-top:12px">${pf('CI','Novo cuidado')}</div><p class="hint">A lista recomeça desmarcada todo dia.</p></section>
  <section class="panel"><h2>Sua semana</h2><div class="mini">${w.map(k=>{const c=tot?S.care.items.filter(i=>(S.care.done[k]||{})[i.id]).length/tot:0;return`<div><i style="height:${Math.max(3,c*70)}px;opacity:${k>t?.25:1}"></i>${DN[dow(k)]}</div>`}).join('')}</div></section></div>`};
 
+V.entrar=()=>`<h1>Entrar</h1><p class="sub">Entre para manter seu painel igual no celular e no computador.</p>
+ <section class="panel" style="max-width:480px"><form class="authf" data-f="LOGIN" style="display:grid;gap:10px">
+  <label style="display:grid;gap:4px;font-size:14px;color:var(--mut)">E-mail<input type="email" id="ae" name="t" autocomplete="email" inputmode="email" required></label>
+  <label style="display:grid;gap:4px;font-size:14px;color:var(--mut)">Senha<input type="password" id="ap" autocomplete="current-password" minlength="6"></label>
+  <div class="row"><button class="btn" type="submit" style="flex:1">Entrar</button><button class="btn ghost" type="button" data-a="signup" style="flex:1">Criar conta</button></div>
+  <button class="btn ghost sm" type="button" data-a="reset" style="justify-self:start">Esqueci minha senha</button>
+  <p class="hint" id="am" role="status" style="margin:0"></p></form>
+ <p class="hint">Primeira vez? Digite seu e-mail, invente uma senha (mínimo 6 caracteres) e toque em <b>Criar conta</b>. Nos outros aparelhos, use o mesmo e-mail e senha em <b>Entrar</b>.</p>
+ <button class="btn ghost sm" style="margin-top:10px" data-a="skip">Usar sem conta (só neste aparelho)</button></section>`;
 V.ajustes=()=>`<h1>Ajustes</h1><p class="sub">${esc(syncTxt)}</p>
+ <section class="panel" style="margin-bottom:16px"><h2>Conta</h2>${fbUser?`<p style="margin:0 0 10px">Conectada como <b>${esc(fbUser.email||'')}</b>. Tudo o que você faz aqui aparece nos outros aparelhos em que entrar com essa conta.</p><button class="btn ghost" data-a="logout">Sair da conta</button>`:`<p class="hint" style="margin:0 0 10px">Você está usando sem conta: os dados ficam só neste aparelho.</p><button class="btn" data-a="toLogin">Entrar para sincronizar</button>`}</section>
  <section class="panel" style="margin-bottom:16px"><h2>Seu nome</h2><form class="add" data-f="N"><input type="text" class="grow" name="t" value="${esc(S.name)}" aria-label="Seu nome" required><button class="btn" type="submit">Salvar</button></form></section>
  <section class="panel" style="margin-bottom:16px"><h2>Backup</h2><p class="hint" style="margin:0 0 10px">Seus dados ficam só neste aparelho. Exporte um backup de vez em quando, e use o mesmo arquivo para levar tudo para outro aparelho (do celular para o computador, por exemplo).${S.bk?` Último backup: ${esc(new Date(S.bk).toLocaleDateString('pt-BR'))}.`:''}</p>
  <div class="row"><button class="btn" data-a="exp">Exportar backup</button><label class="btn ghost" style="display:inline-grid;place-items:center;cursor:pointer">Importar backup<input type="file" id="impF" accept=".json,application/json" style="position:absolute;width:1px;height:1px;opacity:0"></label><span class="hint" id="bkm"></span></div></section>
@@ -379,7 +437,7 @@ function nav(){const t=today(),pend=prioToday().filter(x=>!x.done).length,late=S
  $('#bdate').textContent=longDate();const nm='Painel da '+S.name;$('#brandA').textContent=nm;$('#brandB').textContent=nm;document.title=nm}
 function render(){nav();const y=scrollY;$('#view').innerHTML=(V[cur]||V.inicio)();if(rkeep)scrollTo(0,y)}
 let rkeep=false;
-function go(k){cur=SEC.some(s=>s[0]===k)?k:'inicio';rkeep=false;render();scrollTo(0,0);const a=$('#navB [aria-current]');if(a)a.scrollIntoView({inline:'center',block:'nearest'})}
+function go(k){cur=k==='entrar'||SEC.some(s=>s[0]===k)?k:'inicio';rkeep=false;render();scrollTo(0,0);const a=$('#navB [aria-current]');if(a)a.scrollIntoView({inline:'center',block:'nearest'})}
 function upd(fn){fn();save();rkeep=true;render();rkeep=false}
 window.addEventListener('hashchange',()=>go(location.hash.slice(1)));
 
@@ -388,6 +446,10 @@ const find=(arr,id)=>arr.findIndex(x=>x.id===id);
 function del(arr,id,msg){const i=find(arr,id);if(i<0)return;const x=arr[i];upd(()=>arr.splice(i,1));toast(msg,()=>arr.splice(i,0,x))}
 let wipeArm=0;
 const A={
+ signup:()=>authDo('up'),reset:()=>authDo('reset'),
+ skip:()=>{try{localStorage.setItem(SKIP,'1')}catch(e){}location.hash='inicio';go('inicio')},
+ toLogin:()=>{location.hash='entrar';go('entrar')},
+ logout:async()=>{if(!fbAuth)return;try{localStorage.setItem(SKIP,'1')}catch(e){}await fbAuth.signOut();toast('Você saiu da conta. Os dados continuam neste aparelho.');go('ajustes')},
  tgP:id=>upd(()=>{const x=S.prio.find(p=>p.id===id);if(x){x.done=!x.done;x.doneAt=x.done?today():''}}),
  delP:id=>del(S.prio,id,'Prioridade apagada'),
  rTg:(id,k)=>upd(()=>{const r=S.recs.find(x=>x.id===id);k=k||today();if(!r||k>today())return;if(r.doneOn[k])delete r.doneOn[k];else r.doneOn[k]=1}),
@@ -416,7 +478,7 @@ const A={
  copy:async()=>{try{await navigator.clipboard.writeText(JSON.stringify(S));$('#bkm').textContent='Backup copiado.'}catch(e){$('#imp').value=JSON.stringify(S);$('#imp').select();$('#bkm').textContent='Copie o texto selecionado acima.'}},
  restore:()=>{try{const d=JSON.parse($('#imp').value);if(!d||!Array.isArray(d.prio))throw 0;const old=JSON.parse(JSON.stringify(S));S=norm(d);save();render();toast('Backup restaurado',()=>{S=norm(old)})}catch(e){$('#bkm').textContent='Esse texto não parece um backup do painel.'}},
  wipe:(id,v,el)=>{if(Date.now()-wipeArm>4000){wipeArm=Date.now();el.textContent='Toque de novo para confirmar';return}
-  const old=JSON.parse(JSON.stringify(S));S=norm({name:S.name,sample:false,prio:[],recs:[],fac:{subs:[],items:[]},treinos:{goal:4,log:[]},habits:[],books:[],cont:[],care:{items:[],done:{}}});save();go('inicio');toast('Tudo apagado',()=>{S=norm(old)})}
+  const old=JSON.parse(JSON.stringify(S));S=norm({name:S.name,owner:S.owner,sample:false,prio:[],recs:[],fac:{subs:[],items:[]},treinos:{goal:4,log:[]},habits:[],books:[],cont:[],care:{items:[],done:{}}});save();go('inicio');toast('Tudo apagado',()=>{S=norm(old)})}
 };
 document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g){location.hash=g.dataset.go;return}
  const a=e.target.closest('[data-a]');if(!a||a.disabled||!A[a.dataset.a])return;A[a.dataset.a](a.dataset.id,a.dataset.v,a)});
@@ -431,7 +493,7 @@ const F={
  CI:f=>S.care.items.push({id:uid(),n:f.t}),
  N:f=>{S.name=f.t;toast('Nome salvo')},
  R:f=>S.recs.push({id:uid(),t:f.t,days:[+f.d],doneOn:{}})};
-document.addEventListener('submit',e=>{const fm=e.target.closest('form[data-f]');if(!fm)return;e.preventDefault();
+document.addEventListener('submit',e=>{const fm=e.target.closest('form[data-f]');if(!fm)return;e.preventDefault();if(fm.dataset.f==='LOGIN'){authDo('in');return}
  const f=Object.fromEntries(new FormData(fm));f.t=(f.t||'').trim();if(!f.t)return;const k=fm.dataset.f;
  upd(()=>F[k](f));
  const nf=document.querySelector(`form[data-f="${k}"] input[name=t]`);if(nf&&k!=='N')nf.focus()});

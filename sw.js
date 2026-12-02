@@ -1,7 +1,7 @@
 // Painel da Ananda — service worker: abre offline e se atualiza sozinho.
 // Ao mudar qualquer arquivo da app, aumente o número da versão abaixo.
 const PREFIXO = 'painel-ananda-';
-const VERSAO = PREFIXO + 'v1';
+const VERSAO = PREFIXO + 'v2';
 const ARQUIVOS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -32,7 +32,8 @@ self.addEventListener('fetch', e => {
   }
 
   // Ícones, manifesto e fontes: usa o guardado e guarda o que baixar.
-  if (url.origin === location.origin || url.host.endsWith('fonts.googleapis.com') || url.host.endsWith('fonts.gstatic.com')) {
+  // (o Firebase em www.gstatic.com/firebasejs também fica guardado, para abrir sem internet)
+  if (url.origin === location.origin || url.host.endsWith('fonts.googleapis.com') || url.host.endsWith('fonts.gstatic.com') || (url.host === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/'))) {
     e.respondWith(
       caches.match(req).then(hit => hit || fetch(req).then(r => {
         if (r.ok || r.type === 'opaque') { const c = r.clone(); caches.open(VERSAO).then(k => k.put(req, c)); }
